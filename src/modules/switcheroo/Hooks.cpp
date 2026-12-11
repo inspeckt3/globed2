@@ -92,14 +92,45 @@ void APSController::handleSwitchEvent(const APSSwitchEvent& event, int sender) {
 
     } else if (event.type == event.Switch) {
         log::debug("(APS) Now switching to {}!", event.playerId);
-                if (m_pl->m_player1) {
+                        if (m_pl->m_player1) {
             log::info(
-                "[SWITCH-DIAG] Active before: {}, Active next: {}, X: {}, Y: {}",
+                "[SWITCH-DIAG] PRE Active: {}, Next: {}, X: {}, Y: {}, LevelTime: {}, Clock: {}",
                 m_meActive,
                 event.playerId == m_pl->m_fields->m_myAccountId,
                 m_pl->m_player1->m_position.x,
-                m_pl->m_player1->m_position.y
+                m_pl->m_player1->m_position.y,
+                m_gjbgl->m_gameState.m_levelTime,
+                m_gjbgl->m_fields->m_timeCounter
             );
+
+            if (!m_meActive) {
+                auto rp = m_gjbgl->getPlayer(m_activePlayer);
+                auto& interp = m_gjbgl->m_fields->m_interpolator;
+
+                auto latest = interp.peekLatestState(m_activePlayer);
+                auto renderedState = interp.peekInterpolatedState(m_activePlayer);
+
+                if (rp && rp->player1() && latest && latest->player1) {
+                    auto rendered = rp->player1()->getLastPosition();
+                    auto pos = latest->player1->position;
+
+                    log::info(
+                        "[SWITCH-DIAG] REMOTE RenderedX: {}, RenderedY: {}, LatestX: {}, LatestY: {}, DeltaX: {}",
+                        rendered.x, rendered.y,
+                        pos.x, pos.y,
+                        pos.x - rendered.x
+                    );
+                }
+
+                if (latest && renderedState && renderedState->player1) {
+                    log::info(
+                        "[SWITCH-DIAG] BUFFER LatestTime: {}, InterpolatedTime: {}, DelayMs: {}",
+                        latest->timestamp,
+                        renderedState->timestamp,
+                        (latest->timestamp - renderedState->timestamp) * 1000.f
+                    );
+                }
+            }
         }
         m_activePlayer = event.playerId;
         m_meActive = m_activePlayer == m_pl->m_fields->m_myAccountId;
@@ -117,6 +148,16 @@ void APSController::handleSwitchEvent(const APSSwitchEvent& event, int sender) {
 
         this->rehidePlayers();
         this->repushButtons();
+                if (m_pl->m_player1) {
+            log::info(
+                "[SWITCH-DIAG] POST Active: {}, X: {}, Y: {}, LevelTime: {}, Clock: {}",
+                m_meActive,
+                m_pl->m_player1->m_position.x,
+                m_pl->m_player1->m_position.y,
+                m_gjbgl->m_gameState.m_levelTime,
+                m_gjbgl->m_fields->m_timeCounter
+            );
+        }
     }
 }
 
