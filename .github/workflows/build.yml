@@ -1,78 +1,26 @@
-name: Build Globed
+name: Build Switcheroo Diagnostics
 
 on:
   workflow_dispatch:
   push:
-    paths-ignore:
-      - 'docs/*.md'
-      - 'previews/**'
-      - 'README.md'
-      - 'rescale.py'
+    branches:
+      - switcheroo-diagnostics
 
-  # pull_request:
+permissions:
+  contents: read
 
 jobs:
   build:
-    strategy:
-      fail-fast: false
-      matrix:
-        config:
-        - target: win
-        - target: macm1
-        - target: macintel
-        - target: ios
-        - target: android32
-        - target: android64
-
-    name: Build ${{ matrix.config.target }}
+    name: Build Windows
     runs-on: ubuntu-latest
-
     steps:
       - uses: actions/checkout@v7
 
       - uses: geode-sdk/build-geode-mod-docker@v1
-        env:
-          GLOBED_SENTRY_URL: ${{ vars.GLOBED_SENTRY_URL }}
-          GLOBED_SENTRY_KEY: ${{ vars.GLOBED_SENTRY_KEY }}
         with:
-          target: ${{ matrix.config.target }}
+          target: win
           upload: true
-          sdk: 'latest'
+          sdk: 'v6.1.0'
           export-pdb: true
-          build-config: ${{ matrix.config.target == 'win' && 'RelWithDebInfo' || 'Release' }}
+          build-config: RelWithDebInfo
           configure-args: '-DGLOBED_RELEASE=ON'
-
-  merge:
-    name: Merge
-    runs-on: ubuntu-latest
-    needs: ['build']
-    permissions:
-      contents: write
-      actions: read
-
-    steps:
-      - uses: geode-sdk/build-geode-mod-docker/merge@main
-        id: build
-        with:
-          upload: true
-
-      - name: Get latest release tag
-        id: getrelease
-        run: echo "tag=$(curl -s https://api.github.com/repos/${{ github.event.repository.full_name }}/releases/latest | jq -r .tag_name)" >> $GITHUB_OUTPUT
-
-      - name: Create nightly release
-        uses: andelf/nightly-release@main
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tag_name: nightly
-          name: 'Development Release'
-          body: |
-            This is a nightly build of Globed for commit ${{ github.sha }} (${{ github.event.head_commit.message }}).
-
-            > **Note:** this build might not be stable and may contain issues, use at your own risk!
-
-            Changes since the last release: ${{ github.event.repository.html_url }}/compare/${{ steps.getrelease.outputs.tag }}...nightly
-          files: |
-            ${{ steps.build.outputs.build-output }}/*.geode
-            ${{ steps.build.outputs.build-output }}/*.pdb
