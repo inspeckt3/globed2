@@ -21,6 +21,21 @@ public:
 
     PlayerState& getPlayerState(int playerId, PlayerStateFlags& outFlags);
     PlayerState& getNewerState(int playerId);
+    const PlayerState* peekLatestState(int playerId) const {
+        auto it = m_players.find(playerId);
+        if (it == m_players.end() || it->second.frames.empty()) {
+            return nullptr;
+        }
+        return &it->second.frames.back();
+    }
+
+    const PlayerState* peekInterpolatedState(int playerId) const {
+        auto it = m_players.find(playerId);
+        if (it == m_players.end()) {
+            return nullptr;
+        }
+        return &it->second.interpolatedState;
+    }
     bool isPlayerStale(int playerId, float curTimestamp);
 
     // settings
