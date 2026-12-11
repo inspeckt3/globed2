@@ -92,6 +92,15 @@ void APSController::handleSwitchEvent(const APSSwitchEvent& event, int sender) {
 
     } else if (event.type == event.Switch) {
         log::debug("(APS) Now switching to {}!", event.playerId);
+                if (m_pl->m_player1) {
+            log::info(
+                "[SWITCH-DIAG] Active before: {}, Active next: {}, X: {}, Y: {}",
+                m_meActive,
+                event.playerId == m_pl->m_fields->m_myAccountId,
+                m_pl->m_player1->m_position.x,
+                m_pl->m_player1->m_position.y
+            );
+        }
         m_activePlayer = event.playerId;
         m_meActive = m_activePlayer == m_pl->m_fields->m_myAccountId;
         m_pl->hideSwitchEffects();
