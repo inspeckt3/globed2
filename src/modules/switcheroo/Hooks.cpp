@@ -132,6 +132,69 @@ void APSController::handleSwitchEvent(const APSSwitchEvent& event, int sender) {
                 }
             }
         }
+                // Experimental handoff correction
+        if (!m_meActive &&
+            m_activePlayer != 0 &&
+            event.playerId == m_pl->m_fields->m_myAccountId) {
+
+            auto* local = m_pl->m_player1;
+            auto& interp = m_gjbgl->m_fields->m_interpolator;
+            auto latest = interp.peekLatestState(m_activePlayer);
+            auto rendered = interp.peekInterpolatedState(m_activePlayer);
+
+            if (local && !local->m_isDead &&
+                latest && rendered &&
+                latest->player1 && rendered->player1 &&
+                !latest->isDead && !latest->isPaused &&
+                !latest->player2 && !rendered->player2 &&
+                latest->deathCount == rendered->deathCount &&
+                !m_pl->m_level->isPlatformer() &&
+                !m_gjbgl->m_gameState.m_isDualMode) {
+
+                const auto& p = *latest->player1;
+                const auto& r = *rendered->player1;
+                float dx = p.position.x - local->m_position.x;
+                float delay = latest->timestamp - rendered->timestamp;
+
+                if (p.extData &&
+                    p.iconType == PlayerIconType::Cube &&
+                    r.iconType == PlayerIconType::Cube &&
+                    p.isUpsideDown == r.isUpsideDown &&
+                    p.isMini == r.isMini &&
+                    !p.isDashing &&
+                    delay >= 0.f && delay <= 0.1f &&
+                    dx >= 0.f && dx <= 35.f &&
+                    std::abs(p.position.y - local->m_position.y) <= 50.f) {
+
+                    const auto& ed = *p.extData;
+
+                    local->setPosition(p.position);
+                    local->m_position = p.position;
+                    local->m_yVelocity = ed.velocityY;
+                    local->m_platformerXVelocity = ed.velocityX;
+                    local->m_isOnGround = p.isGrounded;
+                    local->m_isGoingLeft = p.isLookingLeft;
+                    local->m_isAccelerating = ed.accelerating;
+                    local->m_accelerationOrSpeed = ed.acceleration;
+                    local->m_fallStartY = ed.fallStartY;
+                    local->m_gravity = ed.gravity;
+                    local->m_gravityMod = ed.gravityMod;
+                    local->m_isOnGround2 = ed.isOnGround2;
+                    local->m_touchedPad = ed.touchedPad;
+                    local->m_isUpsideDown = p.isUpsideDown;
+                    local->m_maybeIsFalling = ed.maybeFalling;
+                    local->m_fallSpeed = ed.fallSpeed;
+                    local->m_isOnGround4 = ed.isOnGround4;
+
+                    log::info(
+                        "[SWITCH-DIAG] CORRECTION Applied: {}, RecoveredMs: {}",
+                        dx, delay * 1000.f
+                    );
+                } else {
+                    log::info("[SWITCH-DIAG] CORRECTION Skipped");
+                }
+            }
+        }
         m_activePlayer = event.playerId;
         m_meActive = m_activePlayer == m_pl->m_fields->m_myAccountId;
         m_pl->hideSwitchEffects();
