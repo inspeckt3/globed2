@@ -202,6 +202,8 @@ void APSController::handleSwitchEvent(const APSSwitchEvent& event, int sender) {
         opts.urgent = true;
         opts.sendBack = false;
         commit.send(opts);
+        m_gjbgl->sendPlayerData(s);
+        log::info("[SWITCH-DIAG] B10 COMMIT FLUSH Next: {}, Time: {}", event.playerId, s.timestamp);
         log::info("[SWITCH-DIAG] COMMIT SENT Next: {}, Snapshot: {}", event.playerId, bool(commit.snapshot));
         // Commit locally at the same state we transmitted; do not wait for an echo.
         this->handleSwitchEvent(commit, myId);
@@ -648,13 +650,28 @@ void APSPlayLayer::handleUpdate(float dt) {
             EventOptions opts{};
             opts.server = EventServer::Game;
             opts.sendBack = true;
-            if (ev->type == SwitchType::Switch && ev->playerId != controller.m_activePlayer) {
+            const bool switching = ev->type == SwitchType::Switch && ev->playerId != controller.m_activePlayer;
+            if (switching) {
                 controller.m_pendingTarget = ev->playerId;
                 controller.m_pendingUntil = clock + 0.35f;
                 opts.urgent = true;
                 opts.reliable = true;
             }
-            ev->send(opts);
+            const bool localOwnerSwitch = switching && ev->playerId > 0 &&
+                controller.m_gameActive && controller.m_meActive &&
+                controller.m_activePlayer == fields.m_myAccountId &&
+                RoomManager::get().isOwner() && !self->isPaused();
+            if (localOwnerSwitch) {
+                log::info("[SWITCH-DIAG] B10 LOCAL REQUEST Next: {}", ev->playerId);
+                controller.handleSwitchEvent(*ev, fields.m_myAccountId);
+            } else {
+                ev->send(opts);
+                if (switching && !self->isPaused()) {
+                    auto state = self->getPlayerState();
+                    self->sendPlayerData(state);
+                    log::info("[SWITCH-DIAG] B10 REQUEST FLUSH Next: {}, Time: {}", ev->playerId, state.timestamp);
+                }
+            }
         }
     }
 
