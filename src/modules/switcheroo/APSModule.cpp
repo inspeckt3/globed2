@@ -19,6 +19,7 @@ void APSModule::onJoinLevel(GlobedGJBGL* gjbgl, GJGameLevel* level, bool editor)
         gjbgl->toggleCullingEnabled(false);
         gjbgl->toggleExtendedData(true);
         lerper.setLowLatencyMode(true);
+        lerper.setRealtimeMode(true);
         lerper.setCameraCorrections(false);
     }
 }
