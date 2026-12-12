@@ -23,18 +23,43 @@ public:
     PlayerState& getNewerState(int playerId);
     const PlayerState* peekLatestState(int playerId) const {
         auto it = m_players.find(playerId);
-        if (it == m_players.end() || it->second.frames.empty()) {
-            return nullptr;
-        }
+        if (it == m_players.end() || it->second.frames.empty()) return nullptr;
         return &it->second.frames.back();
     }
-
     const PlayerState* peekInterpolatedState(int playerId) const {
         auto it = m_players.find(playerId);
-        if (it == m_players.end()) {
-            return nullptr;
-        }
+        if (it == m_players.end()) return nullptr;
         return &it->second.interpolatedState;
+    }
+    // Private LAN experiment: move this spectator's read cursor forward once,
+    // without rewriting packets, predicting physics, or resetting other players.
+    bool rebaseSwitcherooSpectator(int playerId, const cocos2d::CCPoint& anchor) {
+        if (m_platformer || m_realtime) return false;
+        auto it = m_players.find(playerId);
+        if (it == m_players.end()) return false;
+        auto& s = it->second;
+        if (s.frames.size() < 2) return false;
+        for (size_t i = 0; i + 1 < s.frames.size(); ++i) {
+            const auto& a = s.frames[i];
+            const auto& b = s.frames[i + 1];
+            if (!a.player1 || !b.player1 || a.player2 || b.player2 ||
+                a.isDead || b.isDead || a.isPaused || b.isPaused ||
+                a.deathCount != b.deathCount || a.deathCount != s.interpolatedState.deathCount) continue;
+            const auto& p = *a.player1;
+            const auto& q = *b.player1;
+            if (p.iconType != PlayerIconType::Cube || q.iconType != PlayerIconType::Cube ||
+                p.isUpsideDown != q.isUpsideDown || p.isMini != q.isMini) continue;
+            if (!(a.timestamp > s.timeCounter && a.timestamp - s.timeCounter <= 0.15f &&
+                  b.timestamp > a.timestamp && b.timestamp - a.timestamp <= 0.1f)) continue;
+            if (!(p.position.x >= anchor.x && p.position.x <= anchor.x + 35.f &&
+                  q.position.x > p.position.x && q.position.x <= anchor.x + 45.f &&
+                  p.position.y >= anchor.y - 100.f && p.position.y <= anchor.y + 100.f &&
+                  q.position.y >= anchor.y - 100.f && q.position.y <= anchor.y + 100.f)) continue;
+            s.timeCounter = a.timestamp;
+            s.lastDriftCorrection = a.timestamp;
+            return true;
+        }
+        return false;
     }
     bool isPlayerStale(int playerId, float curTimestamp);
 
