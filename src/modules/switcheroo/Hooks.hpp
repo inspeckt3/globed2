@@ -45,6 +45,7 @@ struct APSController {
     float m_pendingUntil = 0.f;
     int m_handoffTarget = 0;
     float m_handoffHoldStart = 0.f;
+    bool m_handoffRebased = false;
     std::optional<cocos2d::CCPoint> m_handoffHoldPos;
     void cancelHandoffHold();
     void restart();

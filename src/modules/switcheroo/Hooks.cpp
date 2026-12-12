@@ -84,6 +84,7 @@ void APSController::cancelHandoffHold() {
     }
     m_handoffHoldPos.reset();
     m_handoffTarget = 0;
+    m_handoffRebased = false;
 }
 
 void APSController::restart() {
@@ -143,6 +144,12 @@ void APSController::handleSwitchEvent(const APSSwitchEvent& event, int sender) {
             lan5Cube(m_pl->m_player1) && !m_pl->m_level->isPlatformer() &&
             !m_gjbgl->m_gameState.m_isDualMode) {
             commit.snapshot = *s.player1;
+        } else {
+            log::info("[SWITCH-DIAG] SNAPSHOT SKIPPED Dead: {}, Paused: {}, Player2: {}, HasP1: {}, Cube: {}, Ext: {}, LocalCube: {}, Platformer: {}, Dual: {}",
+                      s.isDead, s.isPaused, bool(s.player2), bool(s.player1),
+                      s.player1 && s.player1->iconType == PlayerIconType::Cube,
+                      s.player1 && bool(s.player1->extData), lan5Cube(m_pl->m_player1),
+                      m_pl->m_level->isPlatformer(), m_gjbgl->m_gameState.m_isDualMode);
         }
         EventOptions opts{};
         opts.server = EventServer::Game;
@@ -598,6 +605,15 @@ void APSPlayLayer::handleUpdate(float dt) {
                      !self->isPaused() && rp && rp->player1() && !rp->player1()->m_isDead;
         float remoteX = valid ? rp->player1()->getLastPosition().x : anchor.x;
         bool caught = valid && remoteX >= anchor.x;
+        // Switch only this player's playback clock once, after a usable pair
+        // of genuine post-anchor frames is available. No realtime mode.
+        if (valid && !caught && !controller.m_handoffRebased &&
+            elapsed >= 0.f && elapsed < 0.15f &&
+            self->m_fields->m_interpolator.rebaseSwitcherooSpectator(
+                controller.m_handoffTarget, anchor)) {
+            controller.m_handoffRebased = true;
+            log::info("[SWITCH-DIAG] BRIDGE REBASE WaitMs: {}", elapsed * 1000.f);
+        }
         if (valid && !caught && elapsed >= 0.f && elapsed < 0.15f) {
             m_player1->setPosition(anchor);
             m_player1->m_position = anchor;
