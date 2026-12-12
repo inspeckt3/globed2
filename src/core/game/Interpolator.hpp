@@ -73,6 +73,18 @@ public:
         }
         return false;
     }
+    // Queue a single rebase for the normal interpolation pass. The request
+    // belongs only to this remote player and expires after the bridge window.
+    void queueSwitcherooRebase(int playerId, const cocos2d::CCPoint& anchor) {
+        auto it = m_players.find(playerId);
+        if (it == m_players.end()) return;
+        it->second.switcherooAnchor = anchor;
+        it->second.switcherooWait = 0.f;
+    }
+    void cancelSwitcherooRebase(int playerId) {
+        auto it = m_players.find(playerId);
+        if (it != m_players.end()) it->second.switcherooAnchor.reset();
+    }
     bool isPlayerStale(int playerId, float curTimestamp);
 
     // settings
@@ -107,6 +119,8 @@ public:
         float lastDriftCorrection = -100.0f;
         float updatedAt = 0.0f;
         size_t hugeLagCounter = 0;
+        std::optional<cocos2d::CCPoint> switcherooAnchor;
+        float switcherooWait = 0.f;
 
         std::optional<PlayerDeath> takeDeath();
         std::optional<SpiderTeleportData> takeSpiderTp(bool p1);

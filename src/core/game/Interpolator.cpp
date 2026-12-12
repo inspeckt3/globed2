@@ -379,6 +379,17 @@ void Interpolator::tick(float dt, CCPoint cameraDelta, CCPoint cameraVector) {
     bool camStationary = this->isCameraStationary();
 
     for (auto& [playerId, player] : m_players) {
+        // Apply a pending LAN handoff rebase before evaluating this frame,
+        // rather than after the remote player has already been rendered.
+        if (player.switcherooAnchor) {
+            player.switcherooWait += dt;
+            if (player.switcherooWait >= 0.15f || m_platformer || m_realtime) {
+                player.switcherooAnchor.reset();
+            } else if (this->rebaseSwitcherooSpectator(playerId, *player.switcherooAnchor)) {
+                player.switcherooAnchor.reset();
+                log::info("[SWITCH-DIAG] BRIDGE EARLY REBASE WaitMs: {}", player.switcherooWait * 1000.f);
+            }
+        }
         if (player.frames.size() < 2) continue;
 
         // determine between which frames to interpolate
