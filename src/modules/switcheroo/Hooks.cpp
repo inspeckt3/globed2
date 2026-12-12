@@ -78,6 +78,7 @@ static bool lan5Apply(PlayerObject* p, const PlayerObjectData& s) {
 
 void APSController::cancelHandoffHold() {
     if (m_handoffTarget && m_gjbgl) {
+        m_gjbgl->m_fields->m_interpolator.cancelSwitcherooRebase(m_handoffTarget);
         if (auto rp = m_gjbgl->getPlayer(m_handoffTarget)) {
             setPlayerHidden(rp.get(), false);
         }
@@ -222,6 +223,7 @@ void APSController::handleSwitchEvent(const APSSwitchEvent& event, int sender) {
                 m_handoffTarget = event.playerId;
                 m_handoffHoldPos = event.snapshot->position;
                 m_handoffHoldStart = m_gjbgl->m_fields->m_timeCounter;
+                m_gjbgl->m_fields->m_interpolator.queueSwitcherooRebase(m_handoffTarget, *m_handoffHoldPos);
                 log::info("[SWITCH-DIAG] BRIDGE START X: {}", m_handoffHoldPos->x);
             }
         }
@@ -605,15 +607,7 @@ void APSPlayLayer::handleUpdate(float dt) {
                      !self->isPaused() && rp && rp->player1() && !rp->player1()->m_isDead;
         float remoteX = valid ? rp->player1()->getLastPosition().x : anchor.x;
         bool caught = valid && remoteX >= anchor.x;
-        // Switch only this player's playback clock once, after a usable pair
-        // of genuine post-anchor frames is available. No realtime mode.
-        if (valid && !caught && !controller.m_handoffRebased &&
-            elapsed >= 0.f && elapsed < 0.15f &&
-            self->m_fields->m_interpolator.rebaseSwitcherooSpectator(
-                controller.m_handoffTarget, anchor)) {
-            controller.m_handoffRebased = true;
-            log::info("[SWITCH-DIAG] BRIDGE REBASE WaitMs: {}", elapsed * 1000.f);
-        }
+        // The normal interpolation pass now handles the one-time rebase.
         if (valid && !caught && elapsed >= 0.f && elapsed < 0.15f) {
             m_player1->setPosition(anchor);
             m_player1->m_position = anchor;
