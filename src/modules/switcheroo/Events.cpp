@@ -1,6 +1,8 @@
 #include "Events.hpp"
 #include <dbuf/ByteWriter.hpp>
 #include <dbuf/ByteReader.hpp>
+#include <bit>
+#include <cmath>
 
 using namespace geode::prelude;
 
@@ -39,6 +41,29 @@ std::vector<uint8_t> APSSwitchEvent::encode() const {
     dbuf::ByteWriter<> writer;
     writer.writeI32(playerId);
     writer.writeU8(type);
+    if (type == Commit) {
+        const bool hasSnapshot = snapshot && snapshot->extData;
+        writer.writeU8(hasSnapshot ? 1 : 0);
+        if (hasSnapshot) {
+            const auto& p = *snapshot;
+            const auto& e = *p.extData;
+            for (float v : {p.position.x, p.position.y, e.velocityX, e.velocityY,
+                            e.acceleration, e.fallStartY, e.gravityMod, e.gravity,
+                            e.fallSpeed}) {
+                writer.writeI32(std::bit_cast<int32_t>(v));
+            }
+            uint8_t flags = 0;
+            if (p.isGrounded) flags |= 1;
+            if (p.isUpsideDown) flags |= 2;
+            if (p.isMini) flags |= 4;
+            if (e.accelerating) flags |= 8;
+            if (e.isOnGround2) flags |= 16;
+            if (e.touchedPad) flags |= 32;
+            if (e.maybeFalling) flags |= 64;
+            if (e.isOnGround4) flags |= 128;
+            writer.writeU8(flags);
+        }
+    }
     return std::move(writer).intoInner();
 }
 
@@ -47,7 +72,36 @@ Result<APSSwitchEvent> APSSwitchEvent::decode(std::span<const uint8_t> data) {
     auto playerId = GEODE_UNWRAP(reader.readI32());
     auto type = GEODE_UNWRAP(reader.readU8());
 
-    return Ok(APSSwitchEvent { playerId, SwitchType{type} });
+    APSSwitchEvent out{playerId, SwitchType{type}};
+    if (out.type == Commit) {
+        auto hasSnapshot = GEODE_UNWRAP(reader.readU8());
+        if (hasSnapshot) {
+            PlayerObjectData p{};
+            p.iconType = PlayerIconType::Cube;
+            ExtendedPlayerData e{};
+            float* values[] = {&p.position.x, &p.position.y, &e.velocityX,
+                               &e.velocityY, &e.acceleration, &e.fallStartY,
+                               &e.gravityMod, &e.gravity, &e.fallSpeed};
+            bool valid = true;
+            for (auto* v : values) {
+                auto bits = GEODE_UNWRAP(reader.readI32());
+                *v = std::bit_cast<float>(static_cast<int32_t>(bits));
+                valid = valid && std::isfinite(*v);
+            }
+            auto flags = GEODE_UNWRAP(reader.readU8());
+            p.isGrounded = (flags & 1) != 0;
+            p.isUpsideDown = (flags & 2) != 0;
+            p.isMini = (flags & 4) != 0;
+            e.accelerating = (flags & 8) != 0;
+            e.isOnGround2 = (flags & 16) != 0;
+            e.touchedPad = (flags & 32) != 0;
+            e.maybeFalling = (flags & 64) != 0;
+            e.isOnGround4 = (flags & 128) != 0;
+            p.extData = e;
+            if (valid) out.snapshot = p;
+        }
+    }
+    return Ok(std::move(out));
 }
 
 }

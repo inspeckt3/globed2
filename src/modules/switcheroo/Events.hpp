@@ -1,5 +1,7 @@
 #pragma once
 #include <globed/core/Event.hpp>
+#include <globed/core/data/PlayerState.hpp>
+#include <optional>
 
 namespace globed {
 
@@ -19,13 +21,16 @@ struct APSFullStateEvent : ServerEvent<APSFullStateEvent, EventServer::Game> {
 };
 
 struct APSSwitchEvent : ServerEvent<APSSwitchEvent, EventServer::Game> {
-    static constexpr auto Id = "globed/switcheroo.switch";
+    static constexpr auto Id = "globed/switcheroo.switch-lan5";
 
     int playerId;
     enum SwitchType : uint8_t {
         Switch = 0,
         Warning = 1,
+        Commit = 2,
+        Fallback = 3,
     } type;
+    std::optional<PlayerObjectData> snapshot;
 
     APSSwitchEvent(int playerId, enum SwitchType type) : playerId(playerId), type(type) {}
 

@@ -40,6 +40,13 @@ struct APSController {
     bool m_meActive = false;
     bool m_gameActive = false;
 
+    // Private LAN handoff transaction / short spectator transition.
+    int m_pendingTarget = 0;
+    float m_pendingUntil = 0.f;
+    int m_handoffTarget = 0;
+    float m_handoffHoldStart = 0.f;
+    std::optional<cocos2d::CCPoint> m_handoffHoldPos;
+    void cancelHandoffHold();
     void restart();
     void handleStateEvent(const APSFullStateEvent& event, int sender);
     void handleSwitchEvent(const APSSwitchEvent& event, int sender);

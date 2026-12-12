@@ -11,6 +11,7 @@
 
 #include <UIBuilder.hpp>
 #include <asp/iter.hpp>
+#include <cmath>
 
 using namespace geode::prelude;
 
@@ -39,7 +40,55 @@ static void buttonPress(GlobedGJBGL* gjbgl, bool held, bool p2) {
 
 // Game controller
 
+// Limit direct state transfer to ordinary single-cube gameplay.
+static bool lan5Cube(PlayerObject* p) {
+    return p && !p->m_isDead && !p->m_isShip && !p->m_isBall &&
+           !p->m_isBird && !p->m_isDart && !p->m_isRobot &&
+           !p->m_isSpider && !p->m_isSwing && !p->m_isDashing &&
+           !p->m_isGoingLeft;
+}
+
+static bool lan5Apply(PlayerObject* p, const PlayerObjectData& s) {
+    if (!lan5Cube(p) || !s.extData || s.isUpsideDown != p->m_isUpsideDown ||
+        s.isMini != (p->m_vehicleSize != 1.f)) return false;
+    const float dx = s.position.x - p->m_position.x;
+    if (!std::isfinite(dx) || !std::isfinite(s.position.y) ||
+        dx < -8.f || dx > 65.f || std::abs(s.position.y - p->m_position.y) > 100.f)
+        return false;
+    const auto& e = *s.extData;
+    p->setPosition(s.position);
+    p->m_position = s.position;
+    p->m_yVelocity = e.velocityY;
+    p->m_platformerXVelocity = e.velocityX;
+    p->m_isOnGround = s.isGrounded;
+    p->m_isGoingLeft = s.isLookingLeft;
+    p->m_isAccelerating = e.accelerating;
+    p->m_accelerationOrSpeed = e.acceleration;
+    p->m_fallStartY = e.fallStartY;
+    p->m_gravity = e.gravity;
+    p->m_gravityMod = e.gravityMod;
+    p->m_isOnGround2 = e.isOnGround2;
+    p->m_touchedPad = e.touchedPad;
+    p->m_isUpsideDown = s.isUpsideDown;
+    p->m_maybeIsFalling = e.maybeFalling;
+    p->m_fallSpeed = e.fallSpeed;
+    p->m_isOnGround4 = e.isOnGround4;
+    return true;
+}
+
+void APSController::cancelHandoffHold() {
+    if (m_handoffTarget && m_gjbgl) {
+        if (auto rp = m_gjbgl->getPlayer(m_handoffTarget)) {
+            setPlayerHidden(rp.get(), false);
+        }
+    }
+    m_handoffHoldPos.reset();
+    m_handoffTarget = 0;
+}
+
 void APSController::restart() {
+    this->cancelHandoffHold();
+    m_pendingTarget = 0;
     m_activePlayer = m_pl->m_fields->m_myAccountId;
     m_meActive = true;
     m_gameActive = true;
@@ -62,6 +111,8 @@ void APSController::handleStateEvent(const APSFullStateEvent& event, int sender)
         event.gameActive, event.activePlayer, event.playerIndication, event.restarting
     );
 
+    this->cancelHandoffHold();
+    m_pendingTarget = 0;
     m_settings.m_showNextPlayer = event.playerIndication;
     m_gameActive = event.gameActive;
     m_activePlayer = event.activePlayer;
@@ -75,6 +126,43 @@ void APSController::handleStateEvent(const APSFullStateEvent& event, int sender)
 }
 
 void APSController::handleSwitchEvent(const APSSwitchEvent& event, int sender) {
+    const int myId = m_pl->m_fields->m_myAccountId;
+    const int owner = RoomManager::get().getRoomOwner();
+    // The host requests a switch; only the current active player commits it.
+    if (event.type == event.Switch) {
+        if (sender != owner || event.playerId <= 0 || !m_gameActive) return;
+        if (event.playerId == m_activePlayer) {
+            m_pl->hideSwitchEffects();
+            return;
+        }
+        if (!m_meActive || m_activePlayer != myId) return;
+        APSSwitchEvent commit{event.playerId, event.Commit};
+        auto s = m_gjbgl->getPlayerState();
+        if (!s.isDead && !s.isPaused && !s.player2 && s.player1 &&
+            s.player1->iconType == PlayerIconType::Cube && s.player1->extData &&
+            lan5Cube(m_pl->m_player1) && !m_pl->m_level->isPlatformer() &&
+            !m_gjbgl->m_gameState.m_isDualMode) {
+            commit.snapshot = *s.player1;
+        }
+        EventOptions opts{};
+        opts.server = EventServer::Game;
+        opts.reliable = true;
+        opts.urgent = true;
+        opts.sendBack = false;
+        commit.send(opts);
+        log::info("[SWITCH-DIAG] COMMIT SENT Next: {}, Snapshot: {}", event.playerId, bool(commit.snapshot));
+        // Commit locally at the same state we transmitted; do not wait for an echo.
+        this->handleSwitchEvent(commit, myId);
+        return;
+    }
+    if (event.type == event.Commit || event.type == event.Fallback) {
+        if (event.playerId <= 0 || !m_gameActive) return;
+        if (event.type == event.Commit && sender != m_activePlayer) return;
+        if (event.type == event.Fallback && sender != owner) return;
+        if (event.playerId == m_pendingTarget) m_pendingTarget = 0;
+        if (event.playerId == m_activePlayer) return;
+    }
+
     if (event.type == event.Warning) {
         log::debug("(APS) Soon switching to {}", event.playerId);
         m_nextPlayer = event.playerId;
@@ -90,111 +178,49 @@ void APSController::handleSwitchEvent(const APSSwitchEvent& event, int sender) {
             m_pl->showPreSwitchEffect();
         }
 
-    } else if (event.type == event.Switch) {
+    } else if (event.type == event.Commit || event.type == event.Fallback) {
         log::debug("(APS) Now switching to {}!", event.playerId);
-                        if (m_pl->m_player1) {
-            log::info(
-                "[SWITCH-DIAG] PRE Active: {}, Next: {}, X: {}, Y: {}, LevelTime: {}, Clock: {}",
-                m_meActive,
-                event.playerId == m_pl->m_fields->m_myAccountId,
-                m_pl->m_player1->m_position.x,
-                m_pl->m_player1->m_position.y,
-                m_gjbgl->m_gameState.m_levelTime,
-                m_gjbgl->m_fields->m_timeCounter
-            );
-
-            if (!m_meActive) {
-                auto rp = m_gjbgl->getPlayer(m_activePlayer);
+        this->cancelHandoffHold();
+        auto* local = m_pl->m_player1;
+        const bool wasActive = m_meActive;
+        const bool nextActive = event.playerId == myId;
+        bool applied = false;
+        if (local) {
+            log::info("[SWITCH-DIAG] PRE Active: {}, Next: {}, X: {}, Y: {}, LevelTime: {}, Clock: {}",
+                      wasActive, nextActive, local->m_position.x, local->m_position.y,
+                      m_gjbgl->m_gameState.m_levelTime, m_gjbgl->m_fields->m_timeCounter);
+            if (!wasActive) {
                 auto& interp = m_gjbgl->m_fields->m_interpolator;
-
                 auto latest = interp.peekLatestState(m_activePlayer);
-                auto renderedState = interp.peekInterpolatedState(m_activePlayer);
-
-                if (rp && rp->player1() && latest && latest->player1) {
-                    auto rendered = rp->player1()->getLastPosition();
-                    auto pos = latest->player1->position;
-
-                    log::info(
-                        "[SWITCH-DIAG] REMOTE RenderedX: {}, RenderedY: {}, LatestX: {}, LatestY: {}, DeltaX: {}",
-                        rendered.x, rendered.y,
-                        pos.x, pos.y,
-                        pos.x - rendered.x
-                    );
-                }
-
-                if (latest && renderedState && renderedState->player1) {
-                    log::info(
-                        "[SWITCH-DIAG] BUFFER LatestTime: {}, InterpolatedTime: {}, DelayMs: {}",
-                        latest->timestamp,
-                        renderedState->timestamp,
-                        (latest->timestamp - renderedState->timestamp) * 1000.f
-                    );
+                auto rendered = interp.peekInterpolatedState(m_activePlayer);
+                if (latest && latest->player1 && rendered && rendered->player1) {
+                    const auto& a = rendered->player1->position;
+                    const auto& b = latest->player1->position;
+                    log::info("[SWITCH-DIAG] REMOTE RenderedX: {}, RenderedY: {}, LatestX: {}, LatestY: {}, DeltaX: {}",
+                              a.x, a.y, b.x, b.y, b.x - a.x);
+                    log::info("[SWITCH-DIAG] BUFFER LatestTime: {}, InterpolatedTime: {}, DelayMs: {}",
+                              latest->timestamp, rendered->timestamp,
+                              (latest->timestamp - rendered->timestamp) * 1000.f);
                 }
             }
-        }
-                // Experimental handoff correction
-        if (!m_meActive &&
-            m_activePlayer != 0 &&
-            event.playerId == m_pl->m_fields->m_myAccountId) {
-
-            auto* local = m_pl->m_player1;
-            auto& interp = m_gjbgl->m_fields->m_interpolator;
-            auto latest = interp.peekLatestState(m_activePlayer);
-            auto rendered = interp.peekInterpolatedState(m_activePlayer);
-
-            if (local && !local->m_isDead &&
-                latest && rendered &&
-                latest->player1 && rendered->player1 &&
-                !latest->isDead && !latest->isPaused &&
-                !latest->player2 && !rendered->player2 &&
-                latest->deathCount == rendered->deathCount &&
-                !m_pl->m_level->isPlatformer() &&
-                !m_gjbgl->m_gameState.m_isDualMode) {
-
-                const auto& p = *latest->player1;
-                const auto& r = *rendered->player1;
-                float dx = p.position.x - local->m_position.x;
-                float delay = latest->timestamp - rendered->timestamp;
-
-                if (p.extData &&
-                    p.iconType == PlayerIconType::Cube &&
-                    r.iconType == PlayerIconType::Cube &&
-                    p.isUpsideDown == r.isUpsideDown &&
-                    p.isMini == r.isMini &&
-                    !p.isDashing &&
-                    delay >= 0.f && delay <= 0.1f &&
-                    dx >= 0.f && dx <= 35.f &&
-                    std::abs(p.position.y - local->m_position.y) <= 50.f) {
-
-                    const auto& ed = *p.extData;
-
-                    local->setPosition(p.position);
-                    local->m_position = p.position;
-                    local->m_yVelocity = ed.velocityY;
-                    local->m_platformerXVelocity = ed.velocityX;
-                    local->m_isOnGround = p.isGrounded;
-                    local->m_isGoingLeft = p.isLookingLeft;
-                    local->m_isAccelerating = ed.accelerating;
-                    local->m_accelerationOrSpeed = ed.acceleration;
-                    local->m_fallStartY = ed.fallStartY;
-                    local->m_gravity = ed.gravity;
-                    local->m_gravityMod = ed.gravityMod;
-                    local->m_isOnGround2 = ed.isOnGround2;
-                    local->m_touchedPad = ed.touchedPad;
-                    local->m_isUpsideDown = p.isUpsideDown;
-                    local->m_maybeIsFalling = ed.maybeFalling;
-                    local->m_fallSpeed = ed.fallSpeed;
-                    local->m_isOnGround4 = ed.isOnGround4;
-
-                    log::info(
-                        "[SWITCH-DIAG] CORRECTION Applied: {}, RecoveredMs: {}",
-                        dx, delay * 1000.f
-                    );
-                } else {
-                    log::info("[SWITCH-DIAG] CORRECTION Skipped");
-                }
+            if (event.snapshot && nextActive && !wasActive &&
+                !m_pl->m_level->isPlatformer() && !m_gjbgl->m_gameState.m_isDualMode &&
+                !m_gjbgl->isPaused()) {
+                const float oldX = local->m_position.x;
+                applied = lan5Apply(local, *event.snapshot);
+                log::info("[SWITCH-DIAG] AUTHORITATIVE Applied: {}, SentX: {}, DeltaX: {}",
+                          applied, event.snapshot->position.x, local->m_position.x - oldX);
+            }
+            if (wasActive && !nextActive && event.snapshot) {
+                m_handoffTarget = event.playerId;
+                m_handoffHoldPos = event.snapshot->position;
+                m_handoffHoldStart = m_gjbgl->m_fields->m_timeCounter;
+                log::info("[SWITCH-DIAG] BRIDGE START X: {}", m_handoffHoldPos->x);
             }
         }
+        if (event.type == event.Fallback)
+            log::warn("[SWITCH-DIAG] FALLBACK: no authoritative commit in time");
+
         m_activePlayer = event.playerId;
         m_meActive = m_activePlayer == m_pl->m_fields->m_myAccountId;
         m_pl->hideSwitchEffects();
@@ -211,15 +237,25 @@ void APSController::handleSwitchEvent(const APSSwitchEvent& event, int sender) {
 
         this->rehidePlayers();
         this->repushButtons();
-                if (m_pl->m_player1) {
-            log::info(
-                "[SWITCH-DIAG] POST Active: {}, X: {}, Y: {}, LevelTime: {}, Clock: {}",
-                m_meActive,
-                m_pl->m_player1->m_position.x,
-                m_pl->m_player1->m_position.y,
-                m_gjbgl->m_gameState.m_levelTime,
-                m_gjbgl->m_fields->m_timeCounter
-            );
+        if (m_handoffHoldPos) {
+            // Do not let the stale remote icon or camera take over yet.
+            m_gjbgl->setCameraFollowPlayer(nullptr);
+            if (auto rp = m_gjbgl->getPlayer(m_handoffTarget)) {
+                setPlayerHidden(rp.get(), true);
+            }
+        }
+        if (m_meActive) {
+            m_gjbgl->setCameraFollowPlayer(nullptr);
+            setPlayerHidden(m_pl->m_player1, false);
+            if (applied) {
+                // Expedite the first update from the new active player.
+                m_gjbgl->sendPlayerData(m_gjbgl->getPlayerState());
+            }
+        }
+        if (local) {
+            log::info("[SWITCH-DIAG] POST Active: {}, X: {}, Y: {}, LevelTime: {}, Clock: {}",
+                      m_meActive, local->m_position.x, local->m_position.y,
+                      m_gjbgl->m_gameState.m_levelTime, m_gjbgl->m_fields->m_timeCounter);
         }
     }
 }
@@ -522,15 +558,61 @@ void APSPlayLayer::handleUpdate(float dt) {
     auto self = GlobedGJBGL::get(this);
 
     if (fields.m_controlling) {
+        const float clock = self->m_fields->m_timeCounter;
+        if (controller.m_pendingTarget && clock >= controller.m_pendingUntil) {
+            int target = controller.m_pendingTarget;
+            controller.m_pendingTarget = 0;
+            if (target != controller.m_activePlayer) {
+                APSSwitchEvent fallback{target, SwitchType::Fallback};
+                EventOptions opts{};
+                opts.server = EventServer::Game;
+                opts.urgent = true;
+                opts.reliable = true;
+                opts.sendBack = true;
+                fallback.send(opts);
+            }
+        }
         auto ev = controller.poll();
         if (ev) {
             EventOptions opts{};
             opts.server = EventServer::Game;
             opts.sendBack = true;
+            if (ev->type == SwitchType::Switch && ev->playerId != controller.m_activePlayer) {
+                controller.m_pendingTarget = ev->playerId;
+                controller.m_pendingUntil = clock + 0.35f;
+                opts.urgent = true;
+                opts.reliable = true;
+            }
             ev->send(opts);
         }
     }
 
+    // Bridge only the outgoing player's spectator transition. Never reset the
+    // interpolation clock repeatedly. Prefer a brief hold over a backward snap.
+    if (controller.m_handoffHoldPos) {
+        const auto anchor = *controller.m_handoffHoldPos;
+        const float elapsed = self->m_fields->m_timeCounter - controller.m_handoffHoldStart;
+        auto rp = self->getPlayer(controller.m_handoffTarget);
+        bool valid = !controller.m_meActive && controller.m_activePlayer == controller.m_handoffTarget &&
+                     lan5Cube(m_player1) && !self->m_gameState.m_isDualMode &&
+                     !self->isPaused() && rp && rp->player1() && !rp->player1()->m_isDead;
+        float remoteX = valid ? rp->player1()->getLastPosition().x : anchor.x;
+        bool caught = valid && remoteX >= anchor.x;
+        if (valid && !caught && elapsed >= 0.f && elapsed < 0.15f) {
+            m_player1->setPosition(anchor);
+            m_player1->m_position = anchor;
+            self->setCameraFollowPlayer(nullptr);
+            setPlayerHidden(m_player1, false);
+            setPlayerHidden(m_player2, true);
+            setPlayerHidden(self->m_fields->m_ghost.get(), true);
+            setPlayerHidden(rp.get(), true);
+            buttonPress(self, false, false);
+            return;
+        }
+        log::info("[SWITCH-DIAG] BRIDGE END Caught: {}, Valid: {}, WaitMs: {}, DeltaX: {}",
+                  caught, valid, elapsed * 1000.f, remoteX - anchor.x);
+        controller.cancelHandoffHold();
+    }
     bool takeOverCamera = false;
     if (!controller.m_meActive && controller.m_activePlayer != 0) {
         auto rp = self->getPlayer(controller.m_activePlayer);
