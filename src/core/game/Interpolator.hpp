@@ -49,14 +49,26 @@ public:
             const auto& q = *b.player1;
             if (p.iconType != PlayerIconType::Cube || q.iconType != PlayerIconType::Cube ||
                 p.isUpsideDown != q.isUpsideDown || p.isMini != q.isMini) continue;
-            if (!(a.timestamp > s.timeCounter && a.timestamp - s.timeCounter <= 0.15f &&
-                  b.timestamp > a.timestamp && b.timestamp - a.timestamp <= 0.1f)) continue;
-            if (!(p.position.x >= anchor.x && p.position.x <= anchor.x + 35.f &&
-                  q.position.x > p.position.x && q.position.x <= anchor.x + 45.f &&
+            if (!(b.timestamp > a.timestamp && b.timestamp - a.timestamp <= 0.1f)) continue;
+            // A real pair that straddles the handoff anchor is sufficient.
+            // Both samples still need to agree on mode, size, gravity and life.
+            if (!(p.position.x >= anchor.x - 35.f && p.position.x <= anchor.x + 35.f &&
+                  q.position.x >= anchor.x && q.position.x > p.position.x &&
+                  q.position.x <= anchor.x + 45.f &&
                   p.position.y >= anchor.y - 100.f && p.position.y <= anchor.y + 100.f &&
                   q.position.y >= anchor.y - 100.f && q.position.y <= anchor.y + 100.f)) continue;
-            s.timeCounter = a.timestamp;
-            s.lastDriftCorrection = a.timestamp;
+            float target = a.timestamp;
+            if (p.position.x < anchor.x) {
+                const float fraction = (anchor.x - p.position.x) / (q.position.x - p.position.x);
+                target = a.timestamp + fraction * (b.timestamp - a.timestamp);
+                // Tiny forward margin avoids rounding below the anchor. Never
+                // move past the newest real sample or extrapolate.
+                target += 0.0001f;
+                if (target > b.timestamp) target = b.timestamp;
+            }
+            if (!(target > s.timeCounter && target - s.timeCounter <= 0.15f)) continue;
+            s.timeCounter = target;
+            s.lastDriftCorrection = target;
             return true;
         }
         return false;
