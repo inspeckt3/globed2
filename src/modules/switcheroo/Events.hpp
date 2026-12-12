@@ -21,7 +21,7 @@ struct APSFullStateEvent : ServerEvent<APSFullStateEvent, EventServer::Game> {
 };
 
 struct APSSwitchEvent : ServerEvent<APSSwitchEvent, EventServer::Game> {
-    static constexpr auto Id = "globed/switcheroo.switch-lan5";
+    static constexpr auto Id = "globed/switcheroo.switch-lan9";
 
     int playerId;
     enum SwitchType : uint8_t {
@@ -29,8 +29,11 @@ struct APSSwitchEvent : ServerEvent<APSSwitchEvent, EventServer::Game> {
         Warning = 1,
         Commit = 2,
         Fallback = 3,
+        Ready = 4,
     } type;
     std::optional<PlayerObjectData> snapshot;
+    // Ready carries the new controller's genuine first PlayerState.
+    std::optional<PlayerState> readyState;
 
     APSSwitchEvent(int playerId, enum SwitchType type) : playerId(playerId), type(type) {}
 

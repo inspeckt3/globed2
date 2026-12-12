@@ -130,6 +130,50 @@ void APSController::handleStateEvent(const APSFullStateEvent& event, int sender)
 void APSController::handleSwitchEvent(const APSSwitchEvent& event, int sender) {
     const int myId = m_pl->m_fields->m_myAccountId;
     const int owner = RoomManager::get().getRoomOwner();
+    // Build 9: accept a genuine early state only from the current handoff target,
+    // only on the outgoing controller, and only while its Build 8 bridge is open.
+    if (event.type == event.Ready) {
+        if (event.playerId != myId || !m_gameActive || m_meActive ||
+            !m_handoffHoldPos || sender != m_handoffTarget || sender != m_activePlayer ||
+            !event.readyState) return;
+        const float elapsed = m_gjbgl->m_fields->m_timeCounter - m_handoffHoldStart;
+        if (!(elapsed >= 0.f && elapsed < 0.15f) || m_gjbgl->isPaused() ||
+            m_pl->m_level->isPlatformer() || m_gjbgl->m_gameState.m_isDualMode ||
+            !lan5Cube(m_pl->m_player1)) return;
+        auto& interp = m_gjbgl->m_fields->m_interpolator;
+        const auto* latest = interp.peekLatestState(sender);
+        const auto* rendered = interp.peekInterpolatedState(sender);
+        auto s = *event.readyState;
+        s.accountId = sender;
+        if (!latest || !rendered || !latest->player1 || !rendered->player1 || !s.player1 ||
+            latest->player2 || rendered->player2 || s.player2 || s.isDead || s.isPaused ||
+            s.isInEditor || s.isEditorBuilding || latest->isDead || latest->isPaused ||
+            rendered->isDead || rendered->isPaused || s.deathCount != latest->deathCount ||
+            s.deathCount != rendered->deathCount || s.isPracticing != latest->isPracticing ||
+            !(s.timestamp > latest->timestamp && s.timestamp - latest->timestamp <= 0.1f)) {
+            log::info("[SWITCH-DIAG] B9 READY SKIPPED: stale or incompatible state");
+            return;
+        }
+        const auto& p = *s.player1;
+        const auto& q = *latest->player1;
+        const auto& anchor = *m_handoffHoldPos;
+        if (p.iconType != PlayerIconType::Cube || q.iconType != PlayerIconType::Cube ||
+            !p.extData || p.isDashing || p.isLookingLeft ||
+            p.isMini != q.isMini || p.isUpsideDown != q.isUpsideDown ||
+            !(p.position.x >= anchor.x && p.position.x <= anchor.x + 4.f &&
+              q.position.x >= anchor.x - 35.f && q.position.x <= p.position.x &&
+              std::abs(p.position.y - anchor.y) <= 8.f &&
+              std::abs(q.position.y - anchor.y) <= 100.f)) {
+            log::info("[SWITCH-DIAG] B9 READY SKIPPED: position or mode mismatch");
+            return;
+        }
+        // Use the ordinary receive path and its existing timestamp guards.
+        // Never apply this packet to local physics or generate fake samples.
+        interp.updatePlayer(s, m_gjbgl->m_fields->m_timeCounter);
+        log::info("[SWITCH-DIAG] B9 READY ACCEPTED WaitMs: {}, X: {}, Time: {}",
+                  elapsed * 1000.f, p.position.x, s.timestamp);
+        return;
+    }
     // The host requests a switch; only the current active player commits it.
     if (event.type == event.Switch) {
         if (sender != owner || event.playerId <= 0 || !m_gameActive) return;
@@ -257,8 +301,26 @@ void APSController::handleSwitchEvent(const APSSwitchEvent& event, int sender) {
             m_gjbgl->setCameraFollowPlayer(nullptr);
             setPlayerHidden(m_pl->m_player1, false);
             if (applied) {
-                // Expedite the first update from the new active player.
-                m_gjbgl->sendPlayerData(m_gjbgl->getPlayerState());
+                // Capture once, then send the same real state over the urgent
+                // handoff path and the original normal player-data path.
+                auto s = m_gjbgl->getPlayerState();
+                if (event.type == event.Commit && !s.isDead && !s.isPaused &&
+                    !s.isInEditor && !s.isEditorBuilding && !s.player2 && s.player1 &&
+                    s.player1->iconType == PlayerIconType::Cube && s.player1->extData &&
+                    !s.player1->isDashing && !s.player1->isLookingLeft) {
+                    APSSwitchEvent ready{sender, event.Ready};
+                    ready.snapshot = *s.player1;
+                    ready.readyState = s;
+                    EventOptions opts{};
+                    opts.server = EventServer::Game;
+                    opts.reliable = true;
+                    opts.urgent = true;
+                    opts.sendBack = false;
+                    ready.send(opts);
+                    log::info("[SWITCH-DIAG] B9 READY SENT To: {}, X: {}, Time: {}",
+                              sender, s.player1->position.x, s.timestamp);
+                }
+                m_gjbgl->sendPlayerData(s);
             }
         }
         if (local) {

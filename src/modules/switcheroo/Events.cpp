@@ -41,8 +41,8 @@ std::vector<uint8_t> APSSwitchEvent::encode() const {
     dbuf::ByteWriter<> writer;
     writer.writeI32(playerId);
     writer.writeU8(type);
-    if (type == Commit) {
-        const bool hasSnapshot = snapshot && snapshot->extData;
+    if (type == Commit || type == Ready) {
+        const bool hasSnapshot = snapshot && snapshot->extData && (type != Ready || readyState.has_value());
         writer.writeU8(hasSnapshot ? 1 : 0);
         if (hasSnapshot) {
             const auto& p = *snapshot;
@@ -62,6 +62,34 @@ std::vector<uint8_t> APSSwitchEvent::encode() const {
             if (e.maybeFalling) flags |= 64;
             if (e.isOnGround4) flags |= 128;
             writer.writeU8(flags);
+            if (type == Ready) {
+                const auto& s = *readyState;
+                writer.writeI32(std::bit_cast<int32_t>(s.timestamp));
+                writer.writeI32(std::bit_cast<int32_t>(p.rotation));
+                writer.writeI32(static_cast<int32_t>(s.percentage));
+                writer.writeU8(s.frameNumber);
+                writer.writeU8(s.deathCount);
+                uint8_t sf = 0;
+                if (s.isDead) sf |= 1;
+                if (s.isPaused) sf |= 2;
+                if (s.isPracticing) sf |= 4;
+                if (s.isInEditor) sf |= 8;
+                if (s.isEditorBuilding) sf |= 16;
+                if (s.isLastDeathReal) sf |= 32;
+                writer.writeU8(sf);
+                int32_t pf = 0;
+                if (p.isVisible) pf |= 1;
+                if (p.isLookingLeft) pf |= 2;
+                if (p.isDashing) pf |= 4;
+                if (p.isStationary) pf |= 8;
+                if (p.isFalling) pf |= 16;
+                if (p.isRotating) pf |= 32;
+                if (p.isSideways) pf |= 64;
+                if (p.didJustJump) pf |= 128;
+                if (p.isFlipped) pf |= 256;
+                if (p.isHolding) pf |= 512;
+                writer.writeI32(pf);
+            }
         }
     }
     return std::move(writer).intoInner();
@@ -73,7 +101,7 @@ Result<APSSwitchEvent> APSSwitchEvent::decode(std::span<const uint8_t> data) {
     auto type = GEODE_UNWRAP(reader.readU8());
 
     APSSwitchEvent out{playerId, SwitchType{type}};
-    if (out.type == Commit) {
+    if (out.type == Commit || out.type == Ready) {
         auto hasSnapshot = GEODE_UNWRAP(reader.readU8());
         if (hasSnapshot) {
             PlayerObjectData p{};
@@ -98,6 +126,39 @@ Result<APSSwitchEvent> APSSwitchEvent::decode(std::span<const uint8_t> data) {
             e.maybeFalling = (flags & 64) != 0;
             e.isOnGround4 = (flags & 128) != 0;
             p.extData = e;
+            if (out.type == Ready) {
+                PlayerState s{};
+                auto ts = GEODE_UNWRAP(reader.readI32());
+                auto rot = GEODE_UNWRAP(reader.readI32());
+                auto percent = GEODE_UNWRAP(reader.readI32());
+                s.timestamp = std::bit_cast<float>(static_cast<int32_t>(ts));
+                p.rotation = std::bit_cast<float>(static_cast<int32_t>(rot));
+                valid = valid && std::isfinite(s.timestamp) && std::isfinite(p.rotation) &&
+                        percent >= 0 && percent <= 65535;
+                s.percentage = static_cast<uint16_t>(percent);
+                s.frameNumber = GEODE_UNWRAP(reader.readU8());
+                s.deathCount = GEODE_UNWRAP(reader.readU8());
+                auto sf = GEODE_UNWRAP(reader.readU8());
+                s.isDead = (sf & 1) != 0;
+                s.isPaused = (sf & 2) != 0;
+                s.isPracticing = (sf & 4) != 0;
+                s.isInEditor = (sf & 8) != 0;
+                s.isEditorBuilding = (sf & 16) != 0;
+                s.isLastDeathReal = (sf & 32) != 0;
+                auto pf = GEODE_UNWRAP(reader.readI32());
+                p.isVisible = (pf & 1) != 0;
+                p.isLookingLeft = (pf & 2) != 0;
+                p.isDashing = (pf & 4) != 0;
+                p.isStationary = (pf & 8) != 0;
+                p.isFalling = (pf & 16) != 0;
+                p.isRotating = (pf & 32) != 0;
+                p.isSideways = (pf & 64) != 0;
+                p.didJustJump = (pf & 128) != 0;
+                p.isFlipped = (pf & 256) != 0;
+                p.isHolding = (pf & 512) != 0;
+                s.player1 = p;
+                if (valid) out.readyState = s;
+            }
             if (valid) out.snapshot = p;
         }
     }
